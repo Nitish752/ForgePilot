@@ -1,0 +1,6 @@
+{
+  "name": "ForgePilot",
+  "description": "Autonomous Software Engineering Platform — From Engineering Intent to Verified Software.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
