@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -41,22 +42,32 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [tasks, setTasks] = useState<EngineeringTask[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const activeWorkspaceIdRef = useRef<string>('');
+  const requestSeqRef = useRef<number>(0);
 
-  const loadWorkspaceScoped = useCallback(async (workspaceId: string) => {
-    if (!workspaceId) {
-      setProjects([]);
-      setTasks([]);
-      return;
-    }
-    const [projList, taskList] = await Promise.all([
-      apiClient.listProjects(workspaceId),
-      apiClient.listTasks({ workspaceId }),
-    ]);
-    setProjects(projList);
-    setTasks(taskList);
-  }, []);
+  const loadWorkspaceScoped = useCallback(
+    async (workspaceId: string, seq: number) => {
+      if (!workspaceId) {
+        if (seq === requestSeqRef.current) {
+          setProjects([]);
+          setTasks([]);
+        }
+        return;
+      }
+      const [projList, taskList] = await Promise.all([
+        apiClient.listProjects(workspaceId),
+        apiClient.listTasks({ workspaceId }),
+      ]);
+      if (seq === requestSeqRef.current) {
+        setProjects(projList);
+        setTasks(taskList);
+      }
+    },
+    [],
+  );
 
   const refreshAll = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -65,28 +76,34 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         apiClient.getAuthMe(),
         apiClient.listWorkspaces(),
       ]);
+      if (seq !== requestSeqRef.current) return;
       setCapabilities(caps);
       setPrincipal(me);
       setWorkspaces(wsList);
 
       const resolvedWorkspaceId =
-        wsList.find((w) => w.id === activeWorkspaceId)?.id ??
+        wsList.find((w) => w.id === activeWorkspaceIdRef.current)?.id ??
         wsList.find((w) => w.status === 'ACTIVE')?.id ??
         wsList[0]?.id ??
         '';
 
+      activeWorkspaceIdRef.current = resolvedWorkspaceId;
       setActiveWorkspaceIdState(resolvedWorkspaceId);
-      await loadWorkspaceScoped(resolvedWorkspaceId);
+      await loadWorkspaceScoped(resolvedWorkspaceId, seq);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to load ForgePilot workspace data.',
-      );
+      if (seq === requestSeqRef.current) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to load ForgePilot workspace data.',
+        );
+      }
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [activeWorkspaceId, loadWorkspaceScoped]);
+  }, [loadWorkspaceScoped]);
 
   useEffect(() => {
     void refreshAll();
@@ -94,16 +111,24 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const setActiveWorkspaceId = useCallback(
     (id: string) => {
+      const seq = ++requestSeqRef.current;
+      activeWorkspaceIdRef.current = id;
       setActiveWorkspaceIdState(id);
       setLoading(true);
       setError(null);
-      void loadWorkspaceScoped(id)
+      void loadWorkspaceScoped(id, seq)
         .catch((err) => {
-          setError(
-            err instanceof Error ? err.message : 'Failed to switch workspace.',
-          );
+          if (seq === requestSeqRef.current) {
+            setError(
+              err instanceof Error ? err.message : 'Failed to switch workspace.',
+            );
+          }
         })
-        .finally(() => setLoading(false));
+        .finally(() => {
+          if (seq === requestSeqRef.current) {
+            setLoading(false);
+          }
+        });
     },
     [loadWorkspaceScoped],
   );

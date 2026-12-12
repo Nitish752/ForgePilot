@@ -104,7 +104,7 @@ export const AGENT_DEFINITIONS: readonly AgentDefinition[] = [
     name: 'Documentation Agent',
     role: 'Produces evidence-backed change summaries and documentation updates during the pre-seal completion hook.',
     version: '1.0.0',
-    activeStates: ['PRE_SEAL_COMPLETION'],
+    activeStates: ['WAITING_FOR_FINAL_APPROVAL'],
     promptTemplateId: 'pt_documentation',
     allowedTools: ['repo.read', 'diff.generate', 'patch.create'],
     allowedPermissionTiers: ['READ', 'WRITE'],

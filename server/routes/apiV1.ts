@@ -1,5 +1,9 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { notFoundError, validationError } from '../../shared/errors/ForgePilotError.ts';
+import {
+  forbiddenError,
+  notFoundError,
+  validationError,
+} from '../../shared/errors/ForgePilotError.ts';
 import {
   addTaskDependencySchema,
   approvalDecisionSchema,
@@ -13,9 +17,11 @@ import {
   onboardSampleRepoSchema,
   orchestrationInputSchema,
   orchestrationRecoverSchema,
+  rejectPatchSchema,
   repoSearchSchema,
   runEvaluationSchema,
   saveFileDraftSchema,
+  stepOrchestrationSchema,
   updatePermissionPolicySchema,
   updateProjectSchema,
   updateReviewFindingSchema,
@@ -36,10 +42,38 @@ function asyncHandler(
   };
 }
 
+async function resolveAuthorizedWorkspaceIds(
+  container: ServiceContainer,
+  workspaceId: string | undefined,
+  principal: Request['principal'],
+): Promise<Set<string>> {
+  if (workspaceId) {
+    await container.workspaceService.getAuthorized(workspaceId, principal);
+    return new Set([workspaceId]);
+  }
+  const workspaces = await container.workspaceService.list(principal);
+  return new Set(workspaces.map((w) => w.id));
+}
+
 export function createApiV1Router(container: ServiceContainer): Router {
   const router = Router();
 
   // --- System, Capabilities & Auth ---
+  router.get(
+    '/health',
+    asyncHandler((req, res) => {
+      const capabilities = container.systemService.getCapabilities();
+      sendSuccess(req, res, {
+        status: 'ok',
+        productName: capabilities.productName,
+        executionMode: capabilities.executionMode,
+        persistenceMode: capabilities.persistenceMode,
+        uptimeSeconds: Math.round(process.uptime()),
+        serverTime: capabilities.serverTime,
+      });
+    }),
+  );
+
   router.get(
     '/system/capabilities',
     asyncHandler((req, res) => {
@@ -70,6 +104,9 @@ export function createApiV1Router(container: ServiceContainer): Router {
   router.post(
     '/system/reset-demo',
     asyncHandler(async (req, res) => {
+      if (req.principal.role !== 'OWNER') {
+        throw forbiddenError('Only workspace owners can reset demo state.');
+      }
       await container.systemService.resetDemoPreview();
       sendSuccess(req, res, { reset: true });
     }),
@@ -393,14 +430,20 @@ export function createApiV1Router(container: ServiceContainer): Router {
   router.get(
     '/plans',
     asyncHandler(async (req, res) => {
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(
         req,
         res,
-        container.orchestrationService.listPlans({
-          workspaceId:
-            typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined,
-          taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
-        }),
+        container.orchestrationService
+          .listPlans({ workspaceId, taskId })
+          .filter((p) => allowedIds.has(p.workspaceId)),
       );
     }),
   );
@@ -415,6 +458,7 @@ export function createApiV1Router(container: ServiceContainer): Router {
 
   router.post(
     '/tasks/:taskId/orchestration/step',
+    validateBody(stepOrchestrationSchema),
     asyncHandler(async (req, res) => {
       const simulateTestFailureOnce = Boolean(req.body?.simulateTestFailureOnce);
       const result = await container.orchestrationService.stepTask(
@@ -492,14 +536,27 @@ export function createApiV1Router(container: ServiceContainer): Router {
         typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
       const taskId =
         typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(req, res, {
-        workflowEvents: container.auditService.listWorkflowEvents({ workspaceId, taskId }),
-        agentRuns: container.orchestrationService.listAgentRuns({ workspaceId, taskId }),
-        agentMessages: container.orchestrationService.listAgentMessages({
-          workspaceId,
-          taskId,
-        }),
-        toolExecutions: container.auditService.listToolExecutions({ workspaceId, taskId }),
+        workflowEvents: container.auditService
+          .listWorkflowEvents({ workspaceId, taskId })
+          .filter((e) => allowedIds.has(e.workspaceId)),
+        agentRuns: container.orchestrationService
+          .listAgentRuns({ workspaceId, taskId })
+          .filter((r) => allowedIds.has(r.workspaceId)),
+        agentMessages: container.orchestrationService
+          .listAgentMessages({
+            workspaceId,
+            taskId,
+          })
+          .filter((m) => allowedIds.has(m.workspaceId)),
+        toolExecutions: container.auditService
+          .listToolExecutions({ workspaceId, taskId })
+          .filter((t) => allowedIds.has(t.workspaceId)),
       });
     }),
   );
@@ -555,14 +612,20 @@ export function createApiV1Router(container: ServiceContainer): Router {
   router.get(
     '/patches',
     asyncHandler(async (req, res) => {
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(
         req,
         res,
-        container.orchestrationService.listPatches({
-          workspaceId:
-            typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined,
-          taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
-        }),
+        container.orchestrationService
+          .listPatches({ workspaceId, taskId })
+          .filter((p) => allowedIds.has(p.workspaceId)),
       );
     }),
   );
@@ -593,17 +656,39 @@ export function createApiV1Router(container: ServiceContainer): Router {
     }),
   );
 
-  router.get(
-    '/approvals',
+  router.post(
+    '/patches/:patchId/reject',
+    validateBody(rejectPatchSchema),
     asyncHandler(async (req, res) => {
       sendSuccess(
         req,
         res,
-        container.orchestrationService.listApprovals({
-          workspaceId:
-            typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined,
-          status: typeof req.query.status === 'string' ? req.query.status : undefined,
-        }),
+        await container.orchestrationService.rejectPatch(
+          String(req.params.patchId),
+          req.body?.reason,
+          req.principal,
+        ),
+      );
+    }),
+  );
+
+  router.get(
+    '/approvals',
+    asyncHandler(async (req, res) => {
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
+      sendSuccess(
+        req,
+        res,
+        container.orchestrationService
+          .listApprovals({ workspaceId, status })
+          .filter((a) => allowedIds.has(a.workspaceId)),
       );
     }),
   );
@@ -628,14 +713,20 @@ export function createApiV1Router(container: ServiceContainer): Router {
   router.get(
     '/reviews',
     asyncHandler(async (req, res) => {
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(
         req,
         res,
-        container.orchestrationService.listCodeReviews({
-          workspaceId:
-            typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined,
-          taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
-        }),
+        container.orchestrationService
+          .listCodeReviews({ workspaceId, taskId })
+          .filter((r) => allowedIds.has(r.workspaceId)),
       );
     }),
   );
@@ -644,8 +735,16 @@ export function createApiV1Router(container: ServiceContainer): Router {
     '/reviews/:reviewId/findings/:findingId',
     validateBody(updateReviewFindingSchema),
     asyncHandler(async (req, res) => {
+      const reviewId = String(req.params.reviewId);
+      const review = container.orchestrationService
+        .listCodeReviews()
+        .find((r) => r.id === reviewId);
+      if (!review) {
+        throw notFoundError('CodeReview', reviewId);
+      }
+      await container.workspaceService.getAuthorized(review.workspaceId, req.principal);
       const updated = container.orchestrationService.updateReviewFinding(
-        String(req.params.reviewId),
+        reviewId,
         String(req.params.findingId),
         req.body.resolved,
       );
@@ -659,14 +758,20 @@ export function createApiV1Router(container: ServiceContainer): Router {
   router.get(
     '/security/findings',
     asyncHandler(async (req, res) => {
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(
         req,
         res,
-        container.auditService.listSecurityFindings({
-          workspaceId:
-            typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined,
-          taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
-        }),
+        container.auditService
+          .listSecurityFindings({ workspaceId, taskId })
+          .filter((f) => allowedIds.has(f.workspaceId)),
       );
     }),
   );
@@ -675,12 +780,20 @@ export function createApiV1Router(container: ServiceContainer): Router {
     '/security/findings/:findingId',
     validateBody(updateSecurityFindingSchema),
     asyncHandler(async (req, res) => {
+      const findingId = String(req.params.findingId);
+      const existing = container.auditService
+        .listSecurityFindings()
+        .find((f) => f.id === findingId);
+      if (!existing) {
+        throw notFoundError('SecurityFinding', findingId);
+      }
+      await container.workspaceService.getAuthorized(existing.workspaceId, req.principal);
       const updated = container.auditService.updateSecurityFindingStatus(
-        String(req.params.findingId),
+        findingId,
         req.body.status,
       );
       if (!updated) {
-        throw notFoundError('SecurityFinding', String(req.params.findingId));
+        throw notFoundError('SecurityFinding', findingId);
       }
       sendSuccess(req, res, updated);
     }),
@@ -703,14 +816,20 @@ export function createApiV1Router(container: ServiceContainer): Router {
   router.get(
     '/execution/history',
     asyncHandler(async (req, res) => {
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(
         req,
         res,
-        container.orchestrationService.listTestRuns({
-          workspaceId:
-            typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined,
-          taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
-        }),
+        container.orchestrationService
+          .listTestRuns({ workspaceId, taskId })
+          .filter((t) => allowedIds.has(t.workspaceId)),
       );
     }),
   );
@@ -799,10 +918,17 @@ export function createApiV1Router(container: ServiceContainer): Router {
         typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
       const taskId =
         typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(
         req,
         res,
-        container.orchestrationService.listAgentRuns({ workspaceId, taskId }),
+        container.orchestrationService
+          .listAgentRuns({ workspaceId, taskId })
+          .filter((r) => allowedIds.has(r.workspaceId)),
       );
     }),
   );
@@ -846,10 +972,21 @@ export function createApiV1Router(container: ServiceContainer): Router {
     asyncHandler(async (req, res) => {
       const workspaceId =
         typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+      const allowedIds = await resolveAuthorizedWorkspaceIds(
+        container,
+        workspaceId,
+        req.principal,
+      );
       sendSuccess(req, res, {
-        workflowEvents: container.auditService.listWorkflowEvents({ workspaceId }),
-        auditEvents: container.auditService.listAuditEvents(workspaceId),
-        toolExecutions: container.auditService.listToolExecutions({ workspaceId }),
+        workflowEvents: container.auditService
+          .listWorkflowEvents({ workspaceId })
+          .filter((e) => allowedIds.has(e.workspaceId)),
+        auditEvents: container.auditService
+          .listAuditEvents(workspaceId)
+          .filter((e) => allowedIds.has(e.workspaceId)),
+        toolExecutions: container.auditService
+          .listToolExecutions({ workspaceId })
+          .filter((e) => allowedIds.has(e.workspaceId)),
       });
     }),
   );

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { assertValidTransition } from '../../shared/constants/workflowStates.ts';
 import {
   conflictError,
   dagCycleError,
@@ -180,7 +181,15 @@ export class TaskService {
     const now = new Date().toISOString();
 
     const nextHistory = [...existing.history];
+    let nextCheckpoint = existing.checkpoint;
     if (input.status && input.status !== existing.status) {
+      assertValidTransition(existing.status, input.status);
+      nextCheckpoint = {
+        ...existing.checkpoint,
+        state: input.status,
+        transitionCount: existing.checkpoint.transitionCount + 1,
+        updatedAt: now,
+      };
       nextHistory.unshift({
         id: `hist_${crypto.randomBytes(4).toString('hex')}`,
         timestamp: now,
@@ -216,6 +225,7 @@ export class TaskService {
           ? input.assignedAgentId
           : existing.assignedAgentId,
       status: input.status ?? existing.status,
+      checkpoint: nextCheckpoint,
       approvalState: input.approvalState ?? existing.approvalState,
       history: nextHistory,
       updatedAt: now,

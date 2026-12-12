@@ -23,13 +23,78 @@ interface DiffViewerProps {
   initialMode?: 'unified' | 'split';
 }
 
+interface SplitDiffRow {
+  leftNum: number | null;
+  leftText: string;
+  leftKind: 'context' | 'del' | 'empty';
+  rightNum: number | null;
+  rightText: string;
+  rightKind: 'context' | 'add' | 'empty';
+}
+
+function buildSplitRows(unifiedDiff: string): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  const lines = unifiedDiff.split('\n');
+  let leftLine = 1;
+  let rightLine = 1;
+  let pendingDels: Array<{ num: number; text: string }> = [];
+  let pendingAdds: Array<{ num: number; text: string }> = [];
+
+  const flushPending = () => {
+    const max = Math.max(pendingDels.length, pendingAdds.length);
+    for (let i = 0; i < max; i += 1) {
+      const del = pendingDels[i];
+      const add = pendingAdds[i];
+      rows.push({
+        leftNum: del ? del.num : null,
+        leftText: del ? del.text : '',
+        leftKind: del ? 'del' : 'empty',
+        rightNum: add ? add.num : null,
+        rightText: add ? add.text : '',
+        rightKind: add ? 'add' : 'empty',
+      });
+    }
+    pendingDels = [];
+    pendingAdds = [];
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('---') || line.startsWith('+++')) continue;
+    if (line.startsWith('@@')) {
+      flushPending();
+      const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (match) {
+        leftLine = Number(match[1]);
+        rightLine = Number(match[2]);
+      }
+      continue;
+    }
+    if (line.startsWith('-')) {
+      pendingDels.push({ num: leftLine++, text: line.slice(1) });
+    } else if (line.startsWith('+')) {
+      pendingAdds.push({ num: rightLine++, text: line.slice(1) });
+    } else if (line.startsWith(' ') || line === '') {
+      flushPending();
+      const text = line.startsWith(' ') ? line.slice(1) : line;
+      rows.push({
+        leftNum: leftLine++,
+        leftText: text,
+        leftKind: 'context',
+        rightNum: rightLine++,
+        rightText: text,
+        rightKind: 'context',
+      });
+    }
+  }
+  flushPending();
+  return rows;
+}
+
 export function DiffViewer({ file, initialMode = 'unified' }: DiffViewerProps) {
   const [mode, setMode] = useState<'unified' | 'split'>(initialMode);
 
   const unifiedLines = file.unifiedDiff.split('\n');
-  const beforeLines = file.beforeContent.split('\n');
-  const afterLines = file.afterContent.split('\n');
-  const maxSplitLines = Math.max(beforeLines.length, afterLines.length);
+  const splitRows = buildSplitRows(file.unifiedDiff);
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] overflow-hidden">
@@ -105,51 +170,45 @@ export function DiffViewer({ file, initialMode = 'unified' }: DiffViewerProps) {
             <div className="px-3 py-1.5 text-[11px] font-sans font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
               Before
             </div>
-            {Array.from({ length: maxSplitLines }).map((_, idx) => {
-              const left = beforeLines[idx];
-              const right = afterLines[idx];
-              const changed = left !== right && left !== undefined;
-              return (
-                <div
-                  key={idx}
-                  className={`flex px-3 py-0.5 ${
-                    changed
-                      ? 'bg-red-500/10 text-red-900 dark:text-red-200'
+            {splitRows.map((row, idx) => (
+              <div
+                key={idx}
+                className={`flex px-3 py-0.5 ${
+                  row.leftKind === 'del'
+                    ? 'bg-red-500/10 text-red-900 dark:text-red-200'
+                    : row.leftKind === 'empty'
+                      ? 'bg-slate-50/60 dark:bg-slate-900/30 text-slate-400'
                       : 'text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="w-8 shrink-0 select-none text-right pr-3 text-slate-400 dark:text-slate-600 tabular-nums">
-                    {left !== undefined ? idx + 1 : ''}
-                  </span>
-                  <pre className="whitespace-pre-wrap break-all flex-1">{left ?? ''}</pre>
-                </div>
-              );
-            })}
+                }`}
+              >
+                <span className="w-8 shrink-0 select-none text-right pr-3 text-slate-400 dark:text-slate-600 tabular-nums">
+                  {row.leftNum ?? ''}
+                </span>
+                <pre className="whitespace-pre-wrap break-all flex-1">{row.leftText}</pre>
+              </div>
+            ))}
           </div>
           <div>
             <div className="px-3 py-1.5 text-[11px] font-sans font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
               After
             </div>
-            {Array.from({ length: maxSplitLines }).map((_, idx) => {
-              const left = beforeLines[idx];
-              const right = afterLines[idx];
-              const changed = left !== right && right !== undefined;
-              return (
-                <div
-                  key={idx}
-                  className={`flex px-3 py-0.5 ${
-                    changed
-                      ? 'bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+            {splitRows.map((row, idx) => (
+              <div
+                key={idx}
+                className={`flex px-3 py-0.5 ${
+                  row.rightKind === 'add'
+                    ? 'bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                    : row.rightKind === 'empty'
+                      ? 'bg-slate-50/60 dark:bg-slate-900/30 text-slate-400'
                       : 'text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="w-8 shrink-0 select-none text-right pr-3 text-slate-400 dark:text-slate-600 tabular-nums">
-                    {right !== undefined ? idx + 1 : ''}
-                  </span>
-                  <pre className="whitespace-pre-wrap break-all flex-1">{right ?? ''}</pre>
-                </div>
-              );
-            })}
+                }`}
+              >
+                <span className="w-8 shrink-0 select-none text-right pr-3 text-slate-400 dark:text-slate-600 tabular-nums">
+                  {row.rightNum ?? ''}
+                </span>
+                <pre className="whitespace-pre-wrap break-all flex-1">{row.rightText}</pre>
+              </div>
+            ))}
           </div>
         </div>
       )}

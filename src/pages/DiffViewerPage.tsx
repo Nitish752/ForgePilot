@@ -16,7 +16,7 @@ import { useAppData } from '../context/AppDataContext.tsx';
 import { useRouter } from '../context/RouterContext.tsx';
 
 export function DiffViewerPage() {
-  const { activeWorkspaceId } = useAppData();
+  const { activeWorkspaceId, refresh } = useAppData();
   const { navigate } = useRouter();
   const [patches, setPatches] = useState<Patch[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -26,7 +26,11 @@ export function DiffViewerPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId) {
+      setPatches([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -56,7 +60,7 @@ export function DiffViewerPage() {
     try {
       const updated = await apiClient.applyPatch(activePatch.id);
       setNotice(`Patch ${updated.id} applied to preview repository (${updated.status}).`);
-      await load();
+      await Promise.all([load(), refresh()]);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to apply patch.');
     } finally {

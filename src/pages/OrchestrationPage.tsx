@@ -56,7 +56,10 @@ export function OrchestrationPage() {
   const [clarification, setClarification] = useState('');
 
   const loadData = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import {
   conflictError,
   notFoundError,
+  validationError,
 } from '../../shared/errors/ForgePilotError.ts';
 import type {
   CreateModelConfigInput,
@@ -107,7 +108,12 @@ export class LLMOpsService {
         (c) => c.workspaceId === workspaceId,
       );
     }
-    return Array.from(this.configs.values());
+    const allowedIds = new Set(
+      (await this.workspaceService.list(principal)).map((w) => w.id),
+    );
+    return Array.from(this.configs.values()).filter((c) =>
+      allowedIds.has(c.workspaceId),
+    );
   }
 
   public async createConfig(
@@ -118,6 +124,22 @@ export class LLMOpsService {
     const provider = this.registry.getProvider(input.providerId);
     if (!provider) {
       throw notFoundError('ModelProvider', input.providerId);
+    }
+    if (
+      provider.info.models.length > 0 &&
+      !provider.info.models.includes(input.modelId)
+    ) {
+      throw validationError(
+        `Model '${input.modelId}' is not supported by provider '${input.providerId}'.`,
+      );
+    }
+    const promptExists = Array.from(this.prompts.values()).some(
+      (p) =>
+        (p.workspaceId === 'global' || p.workspaceId === input.workspaceId) &&
+        p.versions.some((v) => v.id === input.promptVersionId),
+    );
+    if (!promptExists) {
+      throw notFoundError('PromptVersion', input.promptVersionId);
     }
 
     const now = new Date().toISOString();
@@ -150,10 +172,15 @@ export class LLMOpsService {
     if (workspaceId) {
       await this.workspaceService.getAuthorized(workspaceId, principal);
       return Array.from(this.prompts.values()).filter(
-        (p) => p.workspaceId === workspaceId,
+        (p) => p.workspaceId === workspaceId || p.workspaceId === 'global',
       );
     }
-    return Array.from(this.prompts.values());
+    const allowedIds = new Set(
+      (await this.workspaceService.list(principal)).map((w) => w.id),
+    );
+    return Array.from(this.prompts.values()).filter(
+      (p) => p.workspaceId === 'global' || allowedIds.has(p.workspaceId),
+    );
   }
 
   public async createPromptTemplate(

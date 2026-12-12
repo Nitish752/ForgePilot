@@ -1,5 +1,9 @@
 import crypto from 'crypto';
 import {
+  ALLOWED_STATE_TRANSITIONS,
+  assertValidTransition,
+} from '../../shared/constants/workflowStates.ts';
+import {
   conflictError,
   notFoundError,
   validationError,
@@ -24,6 +28,7 @@ import {
   scanForPromptInjection,
   scanForSecrets,
 } from '../security/SecretScanner.ts';
+import { evaluateArchiveEntryPath } from '../security/SensitiveFilePolicy.ts';
 import type { ToolRegistryService } from '../tools/toolRegistry.ts';
 import type { AuditAndObservabilityService } from './AuditAndObservabilityService.ts';
 import { computeUnifiedDiff } from './DiffEngine.ts';
@@ -35,33 +40,7 @@ export const MAX_TRANSITIONS_PER_RUN = 25;
 export const MAX_DEBUG_CYCLES = 2;
 export const MAX_REVIEW_CYCLES = 2;
 
-export const ALLOWED_STATE_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
-  RECEIVED: ['ANALYZING', 'CANCELLED', 'FAILED'],
-  ANALYZING: ['PLANNING', 'NEEDS_HUMAN_INPUT', 'FAILED', 'CANCELLED'],
-  PLANNING: ['WAITING_FOR_APPROVAL', 'NEEDS_HUMAN_INPUT', 'FAILED', 'CANCELLED'],
-  WAITING_FOR_APPROVAL: ['IMPLEMENTING', 'PLANNING', 'CANCELLED', 'BLOCKED'],
-  IMPLEMENTING: ['TESTING', 'NEEDS_HUMAN_INPUT', 'FAILED', 'CANCELLED'],
-  TESTING: ['REVIEWING', 'DEBUGGING', 'VERIFICATION_FAILED', 'FAILED', 'CANCELLED'],
-  DEBUGGING: ['IMPLEMENTING', 'NEEDS_HUMAN_INPUT', 'VERIFICATION_FAILED', 'FAILED', 'CANCELLED'],
-  REVIEWING: ['SECURITY_CHECK', 'IMPLEMENTING', 'FAILED', 'CANCELLED'],
-  SECURITY_CHECK: ['WAITING_FOR_FINAL_APPROVAL', 'BLOCKED', 'IMPLEMENTING', 'FAILED', 'CANCELLED'],
-  WAITING_FOR_FINAL_APPROVAL: ['COMPLETED', 'IMPLEMENTING', 'CANCELLED', 'BLOCKED'],
-  NEEDS_HUMAN_INPUT: ['ANALYZING', 'PLANNING', 'IMPLEMENTING', 'CANCELLED'],
-  VERIFICATION_FAILED: ['PLANNING', 'IMPLEMENTING', 'CANCELLED'],
-  BLOCKED: ['PLANNING', 'IMPLEMENTING', 'CANCELLED'],
-  FAILED: ['PLANNING', 'IMPLEMENTING', 'CANCELLED'],
-  COMPLETED: [],
-  CANCELLED: [],
-};
-
-export function assertValidTransition(from: TaskStatus, to: TaskStatus): void {
-  const allowed = ALLOWED_STATE_TRANSITIONS[from] ?? [];
-  if (!allowed.includes(to)) {
-    throw validationError(
-      `Invalid workflow state transition from '${from}' to '${to}'.`,
-    );
-  }
-}
+export { ALLOWED_STATE_TRANSITIONS, assertValidTransition };
 
 export class OrchestrationService {
   private plans = new Map<string, EngineeringPlan>();
@@ -175,7 +154,11 @@ export class OrchestrationService {
     eventType: string,
     details: string,
   ): Promise<EngineeringTask> {
-    if (task.checkpoint.transitionCount >= MAX_TRANSITIONS_PER_RUN) {
+    assertValidTransition(task.status, toState);
+
+    const project = await this.persistence.getProjectById(task.projectId);
+    const maxTransitions = project?.settings.maxTransitionsPerRun ?? MAX_TRANSITIONS_PER_RUN;
+    if (task.checkpoint.transitionCount >= maxTransitions) {
       task.status = 'FAILED';
       task.checkpoint.state = 'FAILED';
       task.updatedAt = new Date().toISOString();
@@ -189,14 +172,12 @@ export class OrchestrationService {
         resourceId: task.id,
         outcome: 'ERROR',
         severity: 'HIGH',
-        metadata: { transitionCount: task.checkpoint.transitionCount },
+        metadata: { transitionCount: task.checkpoint.transitionCount, maxTransitions },
       });
       throw conflictError(
-        `Orchestration loop ceiling reached (${MAX_TRANSITIONS_PER_RUN} transitions). Task transitioned to FAILED.`,
+        `Orchestration loop ceiling reached (${maxTransitions} transitions). Task transitioned to FAILED.`,
       );
     }
-
-    assertValidTransition(task.status, toState);
 
     const fromState = task.status;
     const now = new Date().toISOString();
@@ -458,6 +439,23 @@ export class OrchestrationService {
           outputSummary: `Located ${targetFile} for plan decomposition.`,
         });
 
+        if (!workspace.defaultPolicy.requirePlanApproval) {
+          task.approvalState = 'APPROVED';
+          task.assignedAgentId = 'agent.software_engineer';
+          const next = await this.transitionTask(
+            task,
+            'IMPLEMENTING',
+            'AGENT',
+            'agent.planner',
+            'PLAN_AUTO_APPROVED',
+            `Plan ${plan.id} auto-approved per workspace policy; advancing to Software Engineer Agent.`,
+          );
+          return {
+            task: next,
+            message: 'Plan generated and auto-approved per workspace policy.',
+          };
+        }
+
         const approval: Approval = {
           id: `appr_${crypto.randomBytes(5).toString('hex')}`,
           schemaVersion: 1,
@@ -649,7 +647,9 @@ export class OrchestrationService {
             activePatch.verificationNote =
               'Simulated verification failed; escalated to Debugging Agent.';
           }
-          if (task.checkpoint.debugCycles < MAX_DEBUG_CYCLES) {
+          const project = await this.persistence.getProjectById(task.projectId);
+          const maxDebugCycles = project?.settings.maxDebugCycles ?? MAX_DEBUG_CYCLES;
+          if (task.checkpoint.debugCycles < maxDebugCycles) {
             task.assignedAgentId = 'agent.debugging';
             const next = await this.transitionTask(
               task,
@@ -657,7 +657,7 @@ export class OrchestrationService {
               'AGENT',
               'agent.testing',
               'TESTS_FAILED_ESCALATED',
-              `TestRun ${testRun.id} failed; escalating to Debugging Agent (cycle ${task.checkpoint.debugCycles + 1}/${MAX_DEBUG_CYCLES}).`,
+              `TestRun ${testRun.id} failed; escalating to Debugging Agent (cycle ${task.checkpoint.debugCycles + 1}/${maxDebugCycles}).`,
             );
             return { task: next, message: 'Tests failed; escalated to Debugging Agent.' };
           }
@@ -667,7 +667,7 @@ export class OrchestrationService {
             'AGENT',
             'agent.testing',
             'DEBUG_CYCLE_CAP_REACHED',
-            `Exceeded maximum debug cycles (${MAX_DEBUG_CYCLES}). Human intervention required.`,
+            `Exceeded maximum debug cycles (${maxDebugCycles}). Human intervention required.`,
           );
           return { task: failed, message: 'Debug cycle limit reached; marked VERIFICATION_FAILED.' };
         }
@@ -996,6 +996,14 @@ export class OrchestrationService {
         );
       } else {
         task.approvalState = 'REJECTED';
+        if (task.checkpoint.patchId) {
+          const activePatch = this.patches.get(task.checkpoint.patchId);
+          if (activePatch && activePatch.status !== 'APPLIED') {
+            activePatch.status = 'REJECTED';
+            activePatch.verificationNote = `Rejected during final approval: ${rationale}`;
+            activePatch.updatedAt = new Date().toISOString();
+          }
+        }
         await this.transitionTask(
           task,
           'BLOCKED',
@@ -1012,6 +1020,7 @@ export class OrchestrationService {
 
   public async cancelTask(taskId: string, principal: Principal): Promise<EngineeringTask> {
     const task = await this.taskService.getAuthorized(taskId, principal);
+    assertValidTransition(task.status, 'CANCELLED');
     task.checkpoint.cancelRequestedAt = new Date().toISOString();
     return this.transitionTask(
       task,
@@ -1082,6 +1091,11 @@ export class OrchestrationService {
     },
     principal: Principal,
   ): Promise<Patch> {
+    const verdict = evaluateArchiveEntryPath(params.relativePath);
+    if (!verdict.allowed) {
+      throw validationError(verdict.reason ?? 'Path rejected by SensitiveFilePolicy.');
+    }
+
     const task = await this.taskService.getAuthorized(params.taskId, principal);
     const repos = await this.repoService.list(principal, {
       workspaceId: task.workspaceId,
@@ -1093,9 +1107,9 @@ export class OrchestrationService {
 
     const existing = this.repoService
       .getInternalFiles(repo.id)
-      .find((f) => f.relativePath === params.relativePath);
+      .find((f) => f.relativePath === verdict.normalizedPath);
     const beforeContent = existing?.content ?? '';
-    const diff = computeUnifiedDiff(params.relativePath, beforeContent, params.afterContent);
+    const diff = computeUnifiedDiff(verdict.normalizedPath, beforeContent, params.afterContent);
     const now = new Date().toISOString();
     const patchId = `patch_${crypto.randomBytes(5).toString('hex')}`;
 
@@ -1106,7 +1120,7 @@ export class OrchestrationService {
       taskId: task.id,
       repoId: repo.id,
       planId: task.checkpoint.planId,
-      title: `Editor Draft Patch: ${params.relativePath}`,
+      title: `Editor Draft Patch: ${verdict.normalizedPath}`,
       summary: params.summary,
       status: 'PROPOSED',
       baseHash: existing?.sha256 ?? 'new_file',
@@ -1114,7 +1128,7 @@ export class OrchestrationService {
         {
           id: `pfile_${crypto.randomBytes(4).toString('hex')}`,
           patchId,
-          relativePath: params.relativePath,
+          relativePath: verdict.normalizedPath,
           operation: existing ? 'MODIFY' : 'ADD',
           beforeContent,
           afterContent: params.afterContent,
@@ -1142,8 +1156,27 @@ export class OrchestrationService {
     }
     await this.workspaceService.getAuthorized(patch.workspaceId, principal);
 
+    if (patch.status === 'APPLIED') {
+      throw conflictError('Patch has already been applied.');
+    }
+    if (patch.status === 'REJECTED' || patch.status === 'VERIFICATION_FAILED') {
+      throw validationError(`Cannot apply patch in '${patch.status}' state.`);
+    }
+
     if (patch.repoId) {
+      const currentFiles = this.repoService.getInternalFiles(patch.repoId);
       for (const file of patch.files) {
+        if (file.operation === 'MODIFY' && patch.baseHash && patch.baseHash !== 'new_file') {
+          const current = currentFiles.find((f) => f.relativePath === file.relativePath);
+          if (current && current.sha256 !== patch.baseHash && patch.files.length === 1) {
+            throw conflictError(
+              `File '${file.relativePath}' has changed since patch was staged (baseHash mismatch).`,
+            );
+          }
+        }
+        if (file.operation === 'DELETE') {
+          throw validationError('DELETE patch operations are not supported in managed snapshot mode.');
+        }
         await this.repoService.applyFileContent(
           patch.repoId,
           file.relativePath,
@@ -1168,6 +1201,38 @@ export class OrchestrationService {
       outcome: 'SUCCESS',
       severity: 'MEDIUM',
       metadata: { taskId: patch.taskId, fileCount: patch.files.length },
+    });
+
+    return patch;
+  }
+
+  public async rejectPatch(
+    patchId: string,
+    reason: string | undefined,
+    principal: Principal,
+  ): Promise<Patch> {
+    const patch = this.patches.get(patchId);
+    if (!patch) {
+      throw notFoundError('Patch', patchId);
+    }
+    await this.workspaceService.getAuthorized(patch.workspaceId, principal);
+    if (patch.status === 'APPLIED') {
+      throw conflictError('Cannot reject a patch that has already been applied.');
+    }
+    patch.status = 'REJECTED';
+    patch.verificationNote = reason ?? 'Rejected by authorized user.';
+    patch.updatedAt = new Date().toISOString();
+
+    this.auditService.recordAudit({
+      workspaceId: patch.workspaceId,
+      actorId: principal.userId,
+      actorType: 'USER',
+      action: 'PATCH_REJECTED',
+      resourceType: 'Patch',
+      resourceId: patch.id,
+      outcome: 'SUCCESS',
+      severity: 'LOW',
+      metadata: { taskId: patch.taskId },
     });
 
     return patch;

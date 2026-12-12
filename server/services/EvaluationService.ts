@@ -160,7 +160,10 @@ export class EvaluationService {
       await this.workspaceService.getAuthorized(workspaceId, principal);
       return this.runs.filter((r) => r.workspaceId === workspaceId);
     }
-    return [...this.runs];
+    const allowedIds = new Set(
+      (await this.workspaceService.list(principal)).map((w) => w.id),
+    );
+    return this.runs.filter((r) => allowedIds.has(r.workspaceId));
   }
 
   public async getRun(evalRunId: string, principal: Principal): Promise<EvaluationRun> {

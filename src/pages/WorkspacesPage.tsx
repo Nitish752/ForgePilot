@@ -151,7 +151,8 @@ export function WorkspacesPage() {
                           </span>
                         </div>
                         <div className="text-slate-500 dark:text-slate-400">
-                          Network & Destructive tools denied by default
+                          Network: {ws.defaultPolicy.allowNetworkTools ? 'Allowed' : 'Denied'} · Destructive:{' '}
+                          {ws.defaultPolicy.allowDestructiveTools ? 'Allowed' : 'Denied'}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 align-top text-xs font-medium">

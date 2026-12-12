@@ -397,26 +397,72 @@ export class RepositoryService {
       );
     }
 
+    let entryCount = 0;
+    let preDecompressTotal = 0;
+    const preExcluded: ExcludedFileRecord[] = [];
+    const preSignals: RepositorySecuritySignal[] = [];
+
     let entries: Record<string, Uint8Array>;
     try {
-      entries = unzipSync(new Uint8Array(zipBuffer));
+      entries = unzipSync(new Uint8Array(zipBuffer), {
+        filter(file) {
+          entryCount += 1;
+          if (entryCount > ARCHIVE_LIMITS.maxFiles) {
+            return false;
+          }
+          if (file.name.endsWith('/')) {
+            return false;
+          }
+          const verdict = evaluateArchiveEntryPath(file.name);
+          if (!verdict.allowed) {
+            preExcluded.push({
+              relativePath: file.name,
+              reason: verdict.reason ?? 'Excluded by SensitiveFilePolicy',
+            });
+            preSignals.push({
+              category: 'EXCLUDED_FILE',
+              title: `Excluded archive entry: ${file.name}`,
+              evidence: verdict.reason ?? 'Policy exclusion',
+              severity: verdict.reason?.includes('traversal') ? 'CRITICAL' : 'HIGH',
+            });
+            return false;
+          }
+          if (file.size > ARCHIVE_LIMITS.maxSingleFileBytes) {
+            preExcluded.push({
+              relativePath: verdict.normalizedPath,
+              reason: 'Exceeds 512 KB single-file limit',
+            });
+            return false;
+          }
+          preDecompressTotal += file.size;
+          if (preDecompressTotal > ARCHIVE_LIMITS.maxUncompressedBytes) {
+            return false;
+          }
+          return true;
+        },
+      });
     } catch {
       throw validationError('Uploaded file is not a valid ZIP archive.');
     }
 
-    const entryKeys = Object.keys(entries);
-    if (entryKeys.length > ARCHIVE_LIMITS.maxFiles) {
+    if (entryCount > ARCHIVE_LIMITS.maxFiles) {
       throw validationError(
-        `Archive contains ${entryKeys.length} entries, exceeding cap of ${ARCHIVE_LIMITS.maxFiles}.`,
+        `Archive contains ${entryCount} entries, exceeding cap of ${ARCHIVE_LIMITS.maxFiles}.`,
+      );
+    }
+    if (preDecompressTotal > ARCHIVE_LIMITS.maxUncompressedBytes) {
+      throw validationError(
+        'ZIP bomb protection triggered: uncompressed archive size exceeds 50 MB limit.',
       );
     }
 
+    const entryKeys = Object.keys(entries);
     let totalUncompressed = 0;
     const now = new Date().toISOString();
     const repoId = `repo_${crypto.randomBytes(6).toString('hex')}`;
     const fileMap = new Map<string, RepositoryFile>();
-    const excludedFiles: ExcludedFileRecord[] = [];
-    const securitySignals: RepositorySecuritySignal[] = [];
+    const excludedFiles: ExcludedFileRecord[] = [...preExcluded];
+    const securitySignals: RepositorySecuritySignal[] = [...preSignals];
 
     for (const rawName of entryKeys) {
       // Skip explicit directory markers
@@ -621,8 +667,12 @@ export class RepositoryService {
 
     let matcher: ((line: string) => boolean) | null = null;
     if (options.isRegex) {
-      // Guard against catastrophic backtracking (ReDoS) by rejecting nested quantifiers
-      if (/(\([^)]*[+*][^)]*\)[+*]|\.\*\.\*)/.test(options.query)) {
+      // Guard against catastrophic backtracking (ReDoS): reject nested quantifiers, quantified alternations, and backreferences
+      if (
+        /(\([^)]*[+*][^)]*\)[+*{]|\([^)]*\|[^)]*\)[+*{]|\.\*\.\*|\\[1-9])/.test(
+          options.query,
+        )
+      ) {
         throw validationError('Unsafe nested regex quantifier rejected.');
       }
       try {
@@ -657,15 +707,12 @@ export class RepositoryService {
             contextAfter: lines.slice(i + 1, Math.min(lines.length, i + 3)),
             score: isSymbolDecl ? 1.0 : 0.7,
           });
-          if (matches.length >= options.maxResults) {
-            return { strategy: 'KEYWORD', matches };
-          }
         }
       }
     }
 
     matches.sort((a, b) => b.score - a.score);
-    return { strategy: 'KEYWORD', matches };
+    return { strategy: 'KEYWORD', matches: matches.slice(0, options.maxResults) };
   }
 
   public getInternalFiles(repoId: string): RepositoryFile[] {

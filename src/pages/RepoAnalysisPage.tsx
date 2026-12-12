@@ -29,7 +29,10 @@ export function RepoAnalysisPage() {
   const [matches, setMatches] = useState<RepoSearchMatch[] | null>(null);
 
   const loadRepos = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {

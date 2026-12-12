@@ -38,14 +38,19 @@ export function scanForSecrets(text: string): SecretMatch[] {
   const matches: SecretMatch[] = [];
   for (const rule of SECRET_RULES) {
     rule.regex.lastIndex = 0;
-    const hit = rule.regex.exec(text);
-    if (hit) {
+    let hit: RegExpExecArray | null;
+    let count = 0;
+    while ((hit = rule.regex.exec(text)) !== null && count < 50) {
+      count += 1;
       const value = hit[0];
       const redacted =
         value.length > 10
           ? `${value.slice(0, 4)}***${value.slice(-3)}`
           : '***REDACTED***';
       matches.push({ ruleName: rule.name, excerpt: redacted });
+      if (hit[0].length === 0) {
+        rule.regex.lastIndex += 1;
+      }
     }
   }
   return matches;

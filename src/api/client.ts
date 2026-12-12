@@ -80,11 +80,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
 
-  const payload = (await response.json()) as ApiResponse<T>;
-  if (!response.ok || !payload.ok) {
-    const err = !payload.ok
-      ? payload.error
-      : { code: 'HTTP_ERROR', message: `Request failed with status ${response.status}` };
+  let payload: ApiResponse<T> | null = null;
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) {
+    try {
+      payload = (await response.json()) as ApiResponse<T>;
+    } catch {
+      payload = null;
+    }
+  } else {
+    const rawText = await response.text().catch(() => '');
+    try {
+      payload = rawText ? (JSON.parse(rawText) as ApiResponse<T>) : null;
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok || !payload || !payload.ok) {
+    const err =
+      payload && !payload.ok
+        ? payload.error
+        : {
+            code: 'HTTP_ERROR',
+            message: `Request failed with status ${response.status}`,
+          };
     throw new ApiClientError(err.code, err.message, response.status, err.details);
   }
 
@@ -385,6 +405,13 @@ export const apiClient = {
   applyPatch(patchId: string): Promise<Patch> {
     return request<Patch>(`/api/v1/patches/${encodeURIComponent(patchId)}/apply`, {
       method: 'POST',
+    });
+  },
+
+  rejectPatch(patchId: string, reason?: string): Promise<Patch> {
+    return request<Patch>(`/api/v1/patches/${encodeURIComponent(patchId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
     });
   },
 

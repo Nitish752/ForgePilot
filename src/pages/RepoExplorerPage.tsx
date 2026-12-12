@@ -45,7 +45,10 @@ export function RepoExplorerPage() {
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
 
   const loadRepos = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {

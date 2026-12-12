@@ -22,7 +22,10 @@ export function ObservabilityPage() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -41,6 +44,7 @@ export function ObservabilityPage() {
   const handleExport = async () => {
     if (!activeWorkspaceId) return;
     setExporting(true);
+    setError(null);
     try {
       const payload = await apiClient.exportDiagnostics(activeWorkspaceId);
       const blob = new Blob([JSON.stringify(payload, null, 2)], {

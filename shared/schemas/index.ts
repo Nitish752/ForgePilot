@@ -182,6 +182,18 @@ export const saveFileDraftSchema = z.object({
   summary: z.string().trim().min(3).max(300).default('Proposed file modification'),
 });
 
+export const stepOrchestrationSchema = z
+  .object({
+    simulateTestFailureOnce: z.boolean().optional(),
+  })
+  .default({});
+
+export const rejectPatchSchema = z
+  .object({
+    reason: z.string().trim().min(3).max(400).optional(),
+  })
+  .default({});
+
 // --- Phase 6: Execution ---
 export const executionRunSchema = z.object({
   workspaceId: z.string().trim().min(1),

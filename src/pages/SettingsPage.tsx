@@ -36,7 +36,7 @@ export function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Configure interface theme, inspect current Phase 1 runtime boundaries, and manage preview data."
+        description="Configure interface theme, inspect current runtime boundaries, and manage preview data."
       />
 
       {error ? <ErrorBanner message={error} /> : null}
@@ -88,7 +88,7 @@ export function SettingsPage() {
               Preview Storage Controls
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Phase 1 runs on an in-memory preview adapter. Data resets automatically
+              Preview mode runs on an in-memory adapter. Data resets automatically
               when the server restarts.
             </p>
           </div>
@@ -143,13 +143,17 @@ export function SettingsPage() {
           <div className="py-2.5 flex items-center justify-between gap-4">
             <dt className="text-slate-600 dark:text-slate-400">External LLM Providers</dt>
             <dd className="font-mono text-xs text-slate-500 dark:text-slate-400">
-              Disabled (Zero API keys configured)
+              {capabilities?.externalProvidersConfigured
+                ? 'Configured'
+                : 'Disabled (Zero API keys configured)'}
             </dd>
           </div>
           <div className="py-2.5 flex items-center justify-between gap-4">
             <dt className="text-slate-600 dark:text-slate-400">Isolated Code Sandbox</dt>
             <dd className="font-mono text-xs text-slate-500 dark:text-slate-400">
-              Not Available (Future Antigravity / WSL Docker)
+              {capabilities?.sandboxAvailable
+                ? 'Available'
+                : 'Not Available (Demo Execution Adapter)'}
             </dd>
           </div>
         </dl>

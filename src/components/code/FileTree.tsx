@@ -26,6 +26,7 @@ function TreeBranch({
       <div>
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
           className="w-full flex items-center gap-1.5 py-1.5 pr-2 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 rounded-md"

@@ -191,7 +191,8 @@ describe('DiffEngine, Workflow Transition Matrix, ToolRegistry & ProviderRegistr
     expect(() => assertValidTransition('WAITING_FOR_FINAL_APPROVAL', 'COMPLETED')).not.toThrow();
     expect(() => assertValidTransition('RECEIVED', 'COMPLETED')).toThrow();
     expect(() => assertValidTransition('COMPLETED', 'PLANNING')).toThrow();
-    expect(() => assertValidTransition('PLANNING', 'IMPLEMENTING')).toThrow();
+    expect(() => assertValidTransition('PLANNING', 'COMPLETED')).toThrow();
+    expect(() => assertValidTransition('PLANNING', 'IMPLEMENTING')).not.toThrow();
   });
 
   it('enforces explicit non-hierarchical tool permissions and audits denials', () => {
@@ -256,5 +257,11 @@ describe('DiffEngine, Workflow Transition Matrix, ToolRegistry & ProviderRegistr
         timeoutMs: 10_000,
       }),
     ).rejects.toThrow(/not configured|disabled/i);
+  });
+
+  it('captures multiple distinct secrets matching the same rule', () => {
+    const text = 'k1=AKIAIOSFODNN7EXAMPLE1\nk2=AKIAIOSFODNN7EXAMPLE2';
+    const matches = scanForSecrets(text);
+    expect(matches.length).toBe(2);
   });
 });

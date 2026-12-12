@@ -80,16 +80,33 @@ export function createRateLimiter(maxPerMinute: number) {
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
+    if (buckets.size > 500) {
+      for (const [bucketKey, bucket] of buckets) {
+        if (now >= bucket.resetAt) {
+          buckets.delete(bucketKey);
+        }
+      }
+    }
+
     const key = req.ip || 'local';
     const entry = buckets.get(key);
 
     if (!entry || now >= entry.resetAt) {
-      buckets.set(key, { count: 1, resetAt: now + 60_000 });
+      const resetAt = now + 60_000;
+      buckets.set(key, { count: 1, resetAt });
+      res.setHeader('X-RateLimit-Limit', String(maxPerMinute));
+      res.setHeader('X-RateLimit-Remaining', String(Math.max(0, maxPerMinute - 1)));
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(resetAt / 1000)));
       next();
       return;
     }
 
     if (entry.count >= maxPerMinute) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.setHeader('X-RateLimit-Limit', String(maxPerMinute));
+      res.setHeader('X-RateLimit-Remaining', '0');
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
       res.status(429).json({
         ok: false,
         error: {
@@ -102,6 +119,9 @@ export function createRateLimiter(maxPerMinute: number) {
     }
 
     entry.count += 1;
+    res.setHeader('X-RateLimit-Limit', String(maxPerMinute));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, maxPerMinute - entry.count)));
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
     next();
   };
 }

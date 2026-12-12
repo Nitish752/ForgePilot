@@ -62,9 +62,9 @@ describe('Phase 1 — Express /api/v1 Integration Suite', () => {
 
     const patchRes = await request(app)
       .patch(`/api/v1/tasks/${taskId}`)
-      .send({ status: 'PLANNING', note: 'Moved to planning in test' });
+      .send({ status: 'ANALYZING', note: 'Moved to analyzing in test' });
     expect(patchRes.status).toBe(200);
-    expect(patchRes.body.data.status).toBe('PLANNING');
+    expect(patchRes.body.data.status).toBe('ANALYZING');
     expect(patchRes.body.data.history.length).toBe(2);
   });
 
@@ -100,5 +100,81 @@ describe('Phase 1 — Express /api/v1 Integration Suite', () => {
       .send({ name: 'Hijacked' });
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
+  });
+
+  it('exposes /api/v1/health and blocks cross-tenant IDOR on scoped endpoints', async () => {
+    const { app } = buildTestApp();
+    const health = await request(app).get('/api/v1/health');
+    expect(health.status).toBe(200);
+    expect(health.body.ok).toBe(true);
+    expect(health.body.data.status).toBe('ok');
+
+    const scopedRoutes = [
+      '/api/v1/plans?workspaceId=ws_demo_primary',
+      '/api/v1/patches?workspaceId=ws_demo_primary',
+      '/api/v1/approvals?workspaceId=ws_demo_primary',
+      '/api/v1/reviews?workspaceId=ws_demo_primary',
+      '/api/v1/security/findings?workspaceId=ws_demo_primary',
+      '/api/v1/observability/events?workspaceId=ws_demo_primary',
+      '/api/v1/llmops/traces?workspaceId=ws_demo_primary',
+    ];
+    for (const route of scopedRoutes) {
+      const res = await request(app)
+        .get(route)
+        .set('X-Test-Principal', 'other_unauthorized_user');
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    }
+  });
+
+  it('enforces state machine on PATCH /tasks/:taskId and patch draft/apply/reject lifecycle', async () => {
+    const { app } = buildTestApp();
+    const illegalStatus = await request(app)
+      .patch('/api/v1/tasks/task_demo_001')
+      .send({ status: 'COMPLETED' });
+    expect(illegalStatus.status).toBe(400);
+
+    const badDraft = await request(app)
+      .post('/api/v1/patches/draft')
+      .send({
+        taskId: 'task_demo_001',
+        relativePath: '.env.production',
+        afterContent: 'SECRET=1',
+        summary: 'Attempt secret write',
+      });
+    expect(badDraft.status).toBe(400);
+
+    const goodDraft = await request(app)
+      .post('/api/v1/patches/draft')
+      .send({
+        taskId: 'task_demo_001',
+        relativePath: 'src/note.ts',
+        afterContent: 'export const note = "verified";\n',
+        summary: 'Add verified note module',
+      });
+    expect(goodDraft.status).toBe(201);
+    const patchId = goodDraft.body.data.id;
+
+    const applied = await request(app).post(`/api/v1/patches/${patchId}/apply`);
+    expect(applied.status).toBe(200);
+    expect(applied.body.data.status).toBe('APPLIED');
+
+    const reapply = await request(app).post(`/api/v1/patches/${patchId}/apply`);
+    expect(reapply.status).toBe(409);
+
+    const draft2 = await request(app)
+      .post('/api/v1/patches/draft')
+      .send({
+        taskId: 'task_demo_001',
+        relativePath: 'src/note2.ts',
+        afterContent: 'export const note2 = "rejected";\n',
+        summary: 'Rejectable draft',
+      });
+    expect(draft2.status).toBe(201);
+    const rejected = await request(app)
+      .post(`/api/v1/patches/${draft2.body.data.id}/reject`)
+      .send({ reason: 'Not needed' });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.data.status).toBe('REJECTED');
   });
 });
